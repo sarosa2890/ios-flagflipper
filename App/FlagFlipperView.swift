@@ -1,16 +1,5 @@
 import SwiftUI
 
-private enum PresetAction {
-  case apply
-  case revert
-}
-
-private struct PendingPreset: Identifiable {
-  let preset: FlagPreset
-  let action: PresetAction
-  var id: String { "\(preset.id)-\(action == .apply ? "apply" : "revert")" }
-}
-
 struct FlagFlipperView: View {
   @ObservedObject private var access = AccessController.shared
   @StateObject private var store = FlagStore()
@@ -133,6 +122,7 @@ private struct FlagsView: View {
       }
       ToolbarItem(placement: .primaryAction) {
         Button("Refresh", systemImage: "arrow.clockwise") { store.refresh() }
+          .disabled(store.isBusy)
       }
     }
     .sheet(isPresented: $showingAddFlag) {
@@ -176,18 +166,23 @@ private struct FlagsView: View {
   }
 }
 
+private struct PresetReview: Identifiable {
+  let preset: FlagPreset
+  let plan: PresetPlan
+  var id: String { preset.id }
+}
+
 private struct PresetsView: View {
   @ObservedObject var store: FlagStore
   @ObservedObject private var access = AccessController.shared
-  @State private var pendingPreset: PendingPreset?
+  @State private var pendingPreset: PresetReview?
+  @State private var pendingReset: AppearanceReset?
   @State private var search = ""
   @State private var expandedPresets: Set<String> = []
   @State private var collapsedPresets: Set<String> = []
 
-  private var overrides: [FlagID: OverrideState] {
-    var result: [FlagID: OverrideState] = [:]
-    for record in store.records { result[record.key] = record.override }
-    return result
+  private var canChange: Bool {
+    access.isReady && store.overridesLoaded && !store.isBusy && !store.needsOwnershipRepair
   }
 
   private var trimmedSearch: String {
@@ -214,7 +209,7 @@ private struct PresetsView: View {
 
   private func matches(_ preset: FlagPreset, query: String) -> Bool {
     query.isEmpty || matchesMetadata(preset, query: query)
-      || preset.entries.contains { matchesEntry($0, query: query) }
+      || preset.targets.contains { matchesEntry($0, query: query) }
   }
 
   // When a search only matches flags inside a preset, open its flag list so the
@@ -222,7 +217,7 @@ private struct PresetsView: View {
   private func showsMatchingFlags(_ preset: FlagPreset) -> Bool {
     let query = trimmedSearch
     guard !query.isEmpty, !matchesMetadata(preset, query: query) else { return false }
-    return preset.entries.contains { matchesEntry($0, query: query) }
+    return preset.targets.contains { matchesEntry($0, query: query) }
   }
 
   private func expansion(_ preset: FlagPreset) -> Binding<Bool> {
@@ -256,10 +251,41 @@ private struct PresetsView: View {
         } header: {
           Text("Access")
         } footer: {
-          Text("Apply one preset at a time and reboot. Revert removes only that preset's overrides. Search here by preset, flag, domain, or category; search in the Flags tab to inspect individual flags.")
+          Text("Presets can overlap. Revert lists matching values, including any you set manually.")
         }
 
-        ForEach(FlagPresetCategory.allCases, id: \.self) { category in
+        if matches(.balanced, query: trimmedSearch) {
+          Section(FlagPresetCategory.appearance.rawValue) {
+            presetRow(.balanced)
+          }
+        }
+
+        if trimmedSearch.isEmpty {
+          Section("Restore appearance") {
+            if !access.isReady || !store.overridesLoaded {
+              Text("Read overrides to check for changes affecting icons, notifications or keyboard backgrounds.")
+            } else {
+              let active = AppearanceReset.options.compactMap { $0.matching(store.overrides) }
+              if active.isEmpty {
+                Text("No matching Solarium or notification overrides found.")
+              }
+              ForEach(active) { option in
+                Button {
+                  pendingReset = option
+                } label: {
+                  VStack(alignment: .leading, spacing: 4) {
+                    Text(option.title).font(.headline)
+                    Text(option.summary).font(.caption).foregroundStyle(.secondary)
+                    Text("Review changes (\(option.entries.count))").font(.subheadline)
+                  }
+                }
+                .disabled(!canChange)
+              }
+            }
+          }
+        }
+
+        ForEach(FlagPresetCategory.allCases.filter { $0 != .appearance }, id: \.self) { category in
           let presets = matchingPresets.filter { $0.category == category }
           if !presets.isEmpty {
             Section(category.rawValue) {
@@ -287,41 +313,70 @@ private struct PresetsView: View {
     .toolbar {
       ToolbarItem(placement: .primaryAction) {
         Button("Refresh", systemImage: "arrow.clockwise") { store.refresh() }
+          .disabled(store.isBusy)
       }
     }
-    .confirmationDialog(
-      pendingPreset?.action == .apply
-        ? "Apply \(pendingPreset?.preset.title ?? "preset")?"
-        : "Revert \(pendingPreset?.preset.title ?? "preset")?",
-      isPresented: Binding(
-        get: { pendingPreset != nil },
-        set: { if !$0 { pendingPreset = nil } }),
-      titleVisibility: .visible,
-      presenting: pendingPreset
-    ) { pending in
-      if pending.action == .apply {
-        Button("Apply Preset", role: .destructive) {
-          store.applyPreset(pending.preset)
-          pendingPreset = nil
+    .sheet(item: $pendingPreset) { review in
+      applyReview(review)
+    }
+    .sheet(item: $pendingReset) { reset in
+      ResetReview(reset: reset, canChange: canChange) { selected in
+        store.restoreDefaults(title: reset.title, entries: selected)
+        pendingReset = nil
+      }
+    }
+  }
+
+  private func applyReview(_ review: PresetReview) -> some View {
+    NavigationStack {
+      List {
+        Section {
+          Text(review.preset.title).font(.headline)
+          Text(review.preset.summary)
         }
-      } else {
-        Button("Revert Preset", role: .destructive) {
-          store.revertPreset(pending.preset)
-          pendingPreset = nil
+        if !review.plan.restore.isEmpty {
+          Section("Return to system defaults") {
+            ForEach(review.plan.restore, id: \.id) { entry in
+              Text("\(entry.domain)/\(entry.name)").font(.body.monospaced())
+            }
+          }
+        }
+        if !review.plan.force.isEmpty {
+          Section("Set overrides") {
+            ForEach(review.plan.force, id: \.id) { entry in
+              Text("\(entry.domain)/\(entry.name) → \(entry.enabled ? "On" : "Off")")
+                .font(.body.monospaced())
+            }
+          }
+        }
+        Section {
+          if !review.preset.restoreIfMatched.isEmpty {
+            Text("Revert removes matching companion overrides. It will not reapply the settings cleared here.")
+          }
+          if review.preset.category == .solarium || review.preset.category == .appearance {
+            Text("Icons and keyboard backgrounds may still render incorrectly.")
+          }
+          Text("This can replace manual settings. Keep a backup. A bad flag can prevent the device from starting.")
+          Button("Apply Preset", role: .destructive) {
+            store.applyPreset(review.preset, reviewed: review.plan)
+            pendingPreset = nil
+          }
+          .disabled(!canChange || review.plan != review.preset.plan(for: store.overrides))
         }
       }
-      Button("Cancel", role: .cancel) { pendingPreset = nil }
-    } message: { pending in
-      if pending.action == .apply {
-        Text("This writes \(pending.preset.entries.count) flags at once. Keep a backup and expect some broken UI; a bad flag can boot-loop the device. You can undo it with Revert.")
-      } else {
-        Text("This removes only this preset's overrides and restores those flags to their system defaults. Other overrides are left alone.")
+      .navigationTitle("Review changes")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Cancel") { pendingPreset = nil }
+        }
       }
     }
   }
 
   @ViewBuilder
   private func presetRow(_ preset: FlagPreset) -> some View {
+    let plan = preset.plan(for: store.overrides)
     VStack(alignment: .leading, spacing: 8) {
       HStack(alignment: .firstTextBaseline, spacing: 8) {
         Text(preset.title).font(.headline)
@@ -334,34 +389,48 @@ private struct PresetsView: View {
           .foregroundStyle(riskColor(preset.risk))
       }
       Text(preset.summary).font(.caption).foregroundStyle(.secondary)
+      if preset.id == "solarium-core", store.overridesLoaded,
+        FlagPreset.extras.contains(where: { $0.matches(store.overrides) }) {
+        Text("Full Off extras are active. Review them under Restore appearance before switching to Core.")
+          .font(.caption).foregroundStyle(.orange)
+      }
+      let reset = AppearanceReset(
+        title: preset.title, summary: "Remove matching overrides from this preset.", entries: preset.entries
+      ).matching(store.overrides)
       HStack(spacing: 10) {
         Button("Apply") {
-          pendingPreset = PendingPreset(preset: preset, action: .apply)
+          pendingPreset = PresetReview(preset: preset, plan: plan)
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.small)
+        .disabled(plan.isEmpty)
         Button("Revert") {
-          pendingPreset = PendingPreset(preset: preset, action: .revert)
+          pendingReset = reset
         }
+        .buttonStyle(.bordered)
         .controlSize(.small)
+        .disabled(reset == nil)
         if store.isBusy { ProgressView().controlSize(.small) }
         Spacer(minLength: 4)
-        Text(presetStatus(preset)).font(.caption2).foregroundStyle(.secondary)
+        Text(presetStatus(plan)).font(.caption2).foregroundStyle(.secondary)
       }
-      .disabled(!access.isReady || store.isBusy || store.needsOwnershipRepair)
-      DisclosureGroup("Flags (\(preset.entries.count))", isExpanded: expansion(preset)) {
+      .disabled(!canChange)
+      DisclosureGroup("Flags (\(preset.targets.count))", isExpanded: expansion(preset)) {
         VStack(alignment: .leading, spacing: 8) {
-          ForEach(preset.entries, id: \.self) { entry in
+          ForEach(preset.targets, id: \.id) { entry in
+            let restore = preset.restoreIfMatched.contains(entry)
+            let matched = store.overridesLoaded && !plan.force.contains(entry) && !plan.restore.contains(entry)
+            let target = restore ? "Clear if forced off" : (entry.enabled ? "Force On" : "Force Off")
             HStack(alignment: .top, spacing: 8) {
-              Image(systemName: entryMatches(entry) ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(entryMatches(entry) ? .green : .secondary)
+              Image(systemName: matched ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(matched ? Color.green : Color.secondary)
                 .font(.caption)
                 .padding(.top, 2)
               VStack(alignment: .leading, spacing: 2) {
                 Text("\(entry.domain)/\(entry.name)")
                   .font(.caption.monospaced())
                   .textSelection(.enabled)
-                Text("Target: \(entry.enabled ? "Force On" : "Force Off") · Current: \(entryState(entry))")
+                Text("Target: \(target) · Current: \(entryState(entry))")
                   .font(.caption2)
                   .foregroundStyle(.secondary)
               }
@@ -375,30 +444,77 @@ private struct PresetsView: View {
     .padding(.vertical, 4)
   }
 
-  private func presetStatus(_ preset: FlagPreset) -> String {
+  private func presetStatus(_ plan: PresetPlan) -> String {
     guard access.isReady else { return "Prepare access to inspect" }
-    let states = overrides
-    let matched = preset.entries.filter { entry in
-      states[entry.id] == (entry.enabled ? .on : .off)
-    }.count
-    return matched == preset.entries.count ? "Applied" : "\(matched)/\(preset.entries.count) set"
+    guard store.overridesLoaded else { return "Unread" }
+    return plan.isEmpty ? "Applied" : "\(plan.force.count + plan.restore.count) pending"
   }
 
   private func entryState(_ entry: FlagPresetEntry) -> String {
-    guard access.isReady else { return "Unread" }
-    return (overrides[entry.id] ?? .unread).label
-  }
-
-  private func entryMatches(_ entry: FlagPresetEntry) -> Bool {
-    overrides[entry.id] == (entry.enabled ? .on : .off)
+    guard access.isReady, store.overridesLoaded else { return "Unread" }
+    return store.overrides[entry.id]?.label ?? "No override"
   }
 
   private func riskColor(_ risk: FlagPresetRisk) -> Color {
     switch risk {
-    case .verified: return .green
     case .test: return .blue
     case .experimental: return .orange
     case .caution: return .red
+    }
+  }
+}
+
+private struct ResetReview: View {
+  @Environment(\.dismiss) private var dismiss
+  @State private var excluded: Set<FlagID> = []
+  let reset: AppearanceReset
+  let canChange: Bool
+  let confirm: ([FlagPresetEntry]) -> Void
+
+  var body: some View {
+    let selected = reset.selected(excluding: excluded)
+    NavigationStack {
+      List {
+        Section {
+          Text(reset.title).font(.headline)
+          Text(reset.summary)
+        }
+        Section {
+          ForEach(reset.entries, id: \.id) { entry in
+            let included = !excluded.contains(entry.id)
+            Button {
+              excluded.formSymmetricDifference([entry.id])
+            } label: {
+              HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: included ? "checkmark.circle.fill" : "circle")
+                  .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                  Text("\(entry.domain)/\(entry.name)").font(.body.monospaced())
+                    .foregroundStyle(.primary)
+                  Text(included ? (entry.enabled ? "Forced on → Default" : "Forced off → Default") : "Keep current value")
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+              }
+            }
+            .accessibilityAddTraits(included ? .isSelected : [])
+          }
+        } header: {
+          Text("Select settings to restore (\(selected.count) of \(reset.entries.count))")
+        } footer: {
+          Text("This also clears matching values set manually or by another preset. Earlier values cannot be recovered. Keep a backup. Appearance may change after a restart.")
+        }
+        Button("Use System Defaults (\(selected.count))", role: .destructive) {
+          confirm(selected)
+        }
+        .disabled(!canChange || selected.isEmpty)
+      }
+      .navigationTitle("Review changes")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Cancel") { dismiss() }
+        }
+      }
     }
   }
 }

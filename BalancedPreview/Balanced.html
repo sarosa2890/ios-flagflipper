@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Balanced · Просмотр</title>
+<style>
+:root{--bg:#f2f3f8;--card:white;--fg:#131721;--secondary:#545e72;--line:#dee1ea;--accent:#3256c7;--good:#087354;--field:#f1f3f9}
+@media(prefers-color-scheme:dark){:root{--bg:#101117;--card:#1d202a;--fg:#fafafa;--secondary:#b1bacd;--line:#383d4b;--accent:#9cb7ff;--good:#6edeb7;--field:#10131a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.38 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{max-width:530px;margin:auto;padding:21px 16px 44px}header{display:flex;align-items:center;gap:12px;margin:0 3px 15px}h1{font-size:clamp(22px,6.8vw,30px);letter-spacing:-.8px;line-height:1.15;margin:1px 0}header span{font-size:11px;letter-spacing:1.4px;font-weight:700;color:var(--accent)}p{margin:6px 0 0;color:var(--secondary);font-size:14px}section{margin:14px 0;padding:16px;border-radius:20px;background:var(--card)}label,h2{display:block;font-weight:650;font-size:17px;margin:0}select,input{font:inherit;width:100%;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--field);color:inherit;margin-top:10px}select{font-weight:550;color:var(--accent)}.cap{display:flex;justify-content:space-between;font-size:12px;letter-spacing:.5px;text-transform:uppercase;font-weight:650;color:var(--secondary);margin-top:19px;margin-bottom:4px}article{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:10px 0;border-bottom:1px solid var(--line);font-size:15px}article:last-child{border:0;padding-bottom:0}article>div{overflow-wrap:anywhere;min-width:0}small{display:block;font-size:12px;color:var(--secondary)}b{font-size:13px;font-weight:600;white-space:nowrap;color:var(--accent)}b.reset{color:var(--good)}.symbols{display:flex;gap:11px;flex-wrap:wrap;margin:15px 0 12px}.symbols span,header svg{height:44px;width:44px;flex-shrink:0;border-radius:12px;display:grid;place-items:center;color:white}.symbols svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}input:focus,select:focus{outline:2px solid var(--accent)}.note{padding:0 4px;font-size:13px}
+</style>
+<main>
+<header><svg viewBox="0 0 44 44" aria-hidden="true"><rect width="44" height="44" fill="#3454CF"/><path d="M10 15H34 M10 29H34" stroke="white" stroke-width="3" stroke-linecap="round"/><g stroke="#3454CF" stroke-width="2" fill="#a2ffe2"><circle cx="18" cy="15" r="6"/><circle cx="27" cy="29" r="6"/></g></svg><div><span>ПРЕДПРОСМОТР</span><h1>iOS 18 · Balanced</h1></div></header>
+<p class="note">Здесь показан пример перехода на пресет. Приложение не читает и не меняет настройки iPhone.</p>
+<section><label for="source">Исходный пресет</label>
+<select id="source"><option value="swift">SwiftUI Solarium Only</option><option value="core">iOS 18 Style — Core</option><option value="full">Liquid Glass — Full Off</option><option value="stock">Без изменений</option><option value="balanced">Balanced уже выбран</option></select>
+<div class="cap"><span>План изменений</span><span id="count"></span></div>
+<div aria-live="polite" id="changes"></div>
+<p id="info"></p></section>
+<section>
+<h2>Иконки и клавиатура</h2>
+<div class="symbols" aria-hidden="true">
+<span style="background:#3260d9"><svg viewBox="0 0 24 24"><path d="M2 9Q12 0 22 9M6 13Q12 7 18 13M9 17Q12 14 15 17M12 20v.2"/></svg></span>
+<span style="background:#159371"><svg viewBox="0 0 24 24"><path d="M4 17h16l-2-4V9a6 6 0 00-12 0v4zM10 20q2 2 4 0"/></svg></span>
+<span style="background:#7545cc"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg></span>
+<span style="background:#d75127"><svg viewBox="0 0 24 24"><path d="M13 2L5 14h6l-1 8 9-13h-7z"/></svg></span>
+</div>
+<p>Цветные значки — образец для сравнения. Проведите вниз от верхнего края, чтобы посмотреть настоящую шторку в текущем оформлении.</p>
+<input id="key" type="text" placeholder="Вызвать клавиатуру" aria-label="Поле проверки клавиатуры" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
+<p>Откроется текущая клавиатура iOS. Текст не сохраняется.</p>
+</section>
+<p class="note">Пресет не применяется. Вид клавиатуры и шторки после изменения системных настроек здесь предсказать нельзя.</p>
+</main>
+<script>
+const byId=id=>document.getElementById(id);
+const swift=['SwiftUI','Solarium'];
+const icons=[['IconServices','EnhancedGlass'],['IconServices','SolariumCornerRadius']];
+const trio=[['AppleMediaServices','Solarium'],['CoreCDP','SolariumV2'],['Mail','SolariumSearch']];
+const states={swift:[swift],core:[swift,...trio],full:[swift,...trio,...icons],stock:[],balanced:trio};
+function show(source){
+ const active=states[source];
+ const changes=[...[swift,...icons].filter(x=>active.includes(x)).map(x=>[x,true]),...trio.filter(x=>!active.includes(x)).map(x=>[x,false])];
+ byId('count').textContent=changes.length;
+ byId('changes').innerHTML=changes.map(([[domain,name],reset])=>'<article><div>'+domain+'<small>'+name+'</small></div><b class="'+(reset?'reset':'')+'">'+(reset?'По умолчанию':'Выкл.')+'</b></article>').join('');
+ byId('info').textContent=source==='full'?'Ещё четыре настройки Full Off останутся без изменений.':changes.length?'Остальные настройки сохранят свои значения.':'Все значения уже совпадают.';
+}
+byId('source').onchange=e=>show(e.target.value);
+byId('key').onkeydown=e=>{if(e.key==='Enter')e.target.blur()};
+byId('key').onblur=e=>e.target.value='';
+show(byId('source').value);
+</script>
+</html>

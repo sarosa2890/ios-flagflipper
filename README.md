@@ -45,10 +45,9 @@ Feature flags are private, undocumented, and sometimes unfinished.
   time.
 - Lets you **Add Flag** to create an override for a domain/flag that is not
   already in the catalog, with an initial Force On or Force Off value.
-- Includes a dedicated **Presets** tab with one-tap Apply/Revert for curated
-  Solarium/Liquid Glass test presets. Each preset shows its risk level, live
-  match status, and the exact flags it writes, and applies or reverts them in a
-  single batch.
+- Shows the target and current overrides on the **Presets** tab. **Restore
+  appearance** and **Revert** let you review and deselect individual changes
+  before returning matching values to system defaults.
 - Preserves unrelated flags and metadata in the same plist.
 
 ## How it works
@@ -84,50 +83,81 @@ tears the KRW session down as soon as the write finishes.
 
 ### Restoring the iOS 18-style UI
 
-Apple's Liquid Glass code name is **Solarium**. On iOS 27 the clean iOS 26
-"disable Liquid Glass" switch is gone, but the community set of Solarium
-feature-flag overrides still cascades the system UI back toward the iOS 18
-design. The verified four-flag combo is:
+**Presets → Appearance → iOS 18 — Balanced** is a single experimental preset
+for devices where *SwiftUI Solarium Only* caused white icons or a transparent
+keyboard. It aims to retain some classic notification styling. It cannot
+guarantee the full iOS 18 appearance or an opaque keyboard.
+
+- If SwiftUI/Solarium, IconServices/EnhancedGlass or
+  IconServices/SolariumCornerRadius is forced off, Balanced clears that
+  override. It preserves forced-on values for these three settings.
+- It targets the three companion switches listed below with Force Off.
+  Other flags, including unrelated changes from Full Off, stay as they are.
+- The review screen lists only pending changes. Starting with SwiftUI
+  Solarium Only, expect one reset and three overrides. **Revert** can clear
+  the companion overrides. It cannot recover previous values or reapply
+  the SwiftUI and icon overrides that Balanced removed.
+
+#### Other Solarium tests
+
+The **iOS 18 Style — Core** preset groups four Solarium overrides. A device
+booting with these values does not establish that all UI elements render
+correctly. Mixed styles can produce white icons, blank Control Center tiles,
+missing keyboard backgrounds, and app crashes.
 
 - `SwiftUI/Solarium` — Force Off
 - `AppleMediaServices/Solarium` — Force Off
 - `CoreCDP/SolariumV2` — Force Off
 - `Mail/SolariumSearch` — Force Off
 
-The **Presets** tab contains grouped test presets, each with a risk badge and
-an expandable list of target vs. current flag states. Its search bar filters
-presets by title, category, risk, domain, or flag name, and opens the matching
-flags when only a flag inside a preset matches:
+**Liquid Glass — Full Off** adds six more overrides. Applying Core over it
+leaves those six changes in place. A preset's **Applied** status means that
+its listed overrides match, even if additional settings are active.
 
-- **Solarium Tests** — *SwiftUI Solarium Only*, *Solarium Companion Trio*,
-  *Solarium Off — Verified Combo*, and *Liquid Glass — Full Off*. The first two
-  isolate the SwiftUI master switch from the companion flags so you can tell
-  which part changes notifications vs. the rest of the UI.
-- **UI Experiments** — *iOS 27 Fun Extras* (`Posters/Duvet`,
-  `SpringBoard/SwiftUITimeAnimation`, `Music/phoenix`), *Classic Photos UI*
-  (`Photos/Lemonade` off), and *Notification Morph (CornerPocket)*.
-- **Legacy UI** — *iOS 18 Legacy Extras*, the legacy switches from the
-  community `Global.plist` set.
+The **Presets** search bar filters by title, category, risk, domain, or flag.
+When only a flag matches, its list expands automatically.
 
-The four-flag *Verified Combo* is:
+- **Solarium Tests** also includes *SwiftUI Solarium Only* and *Solarium
+  Companion Trio* to isolate the two parts of Core.
+- **UI Experiments** includes *iOS 27 Fun Extras*, *Classic Photos UI*, and
+  *Notification Morph (CornerPocket)*.
+- **Legacy UI** includes *iOS 18 Legacy Extras*, based on the community
+  `Global.plist` set.
 
-- `SwiftUI/Solarium` — Force Off
-- `AppleMediaServices/Solarium` — Force Off
-- `CoreCDP/SolariumV2` — Force Off
-- `Mail/SolariumSearch` — Force Off
+#### Review appearance changes
 
-The **Liquid Glass — Full Off** preset adds the rest of the known Solarium
-switches (`SpringBoard/SolariumElasticHUD`, `IconServices/EnhancedGlass`,
-`IconServices/SolariumCornerRadius`, `DocumentCamera/CaptureLiquidGlass`,
-`Photos/SolariumGridMagicPocket`, `Sharing/ShareSheetSolarium`). Apply presets
-one at a time and reboot.
+With the preset search cleared, **Presets → Restore appearance** shows only
+groups with matching overrides. Opening a group does not write anything.
 
-Expect mixed iOS 18/26/27 elements: the community set has historically caused
-blank Control Center tiles, solid dock/app library backgrounds, glitchy
-sliders, and occasional app crashes. That is why each preset has a **Revert**
-button; it removes only that preset's overrides, leaving other changes alone.
-A bad flag can still boot-loop the device, so keep a backup and Find My
-enabled.
+| Group | Changes available for review |
+| --- | --- |
+| White icons | The two IconServices settings, leaving Core alone. |
+| Notification Center | The three companion settings and the CornerPocket animation. SwiftUI stays unchanged. |
+| Full Off extras | All six additions to Core, including IconServices and the SpringBoard HUD. |
+| Transparent keyboard or missing backgrounds | All matching Solarium overrides in Full Off, including Core. Restoring them may remove the iOS 18 look. |
+
+These groups are troubleshooting options. The catalog has no dedicated
+keyboard flag and the app cannot determine the cause of a rendering issue.
+An absent group means there are no matching overrides to remove in that group.
+
+**Revert** uses the same review screen for a single preset. Deselect values
+you want to keep. **Use System Defaults** clears only the selected matching
+overrides. This includes identical values set manually or by overlapping
+presets. The app has no record of earlier values. Opposite overrides stay
+untouched. Back up the device before making changes.
+
+If a target domain has changed since refresh, the batch stops during staging.
+The final file replacements are separate operations. An interruption can
+leave a partially applied batch. Review the current values after any error.
+
+#### Test the selection logic
+
+On macOS, the catalog tests run without the app or a connected device.
+
+```sh
+swiftc App/FlagCatalog.swift Tests/AppearanceResetTests.swift -o /tmp/appearance-tests
+/tmp/appearance-tests
+```
 
 ### Writing an override
 

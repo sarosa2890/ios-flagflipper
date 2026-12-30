@@ -42,19 +42,30 @@ struct FlagPresetEntry: Hashable {
   let enabled: Bool
 
   var id: FlagID { FlagID(domain: domain, name: name) }
+
+  func matches(_ overrides: [FlagID: OverrideState]) -> Bool {
+    overrides[id] == (enabled ? .on : .off)
+  }
 }
 
 enum FlagPresetCategory: String, CaseIterable {
+  case appearance = "Appearance"
   case solarium = "Solarium Tests"
   case ui = "UI Experiments"
   case legacy = "Legacy UI"
 }
 
 enum FlagPresetRisk: String {
-  case verified = "Verified"
   case test = "Test"
   case experimental = "Experimental"
   case caution = "Caution"
+}
+
+struct PresetPlan: Equatable {
+  let force: [FlagPresetEntry]
+  let restore: [FlagPresetEntry]
+
+  var isEmpty: Bool { force.isEmpty && restore.isEmpty }
 }
 
 struct FlagPreset: Identifiable {
@@ -64,62 +75,75 @@ struct FlagPreset: Identifiable {
   let category: FlagPresetCategory
   let risk: FlagPresetRisk
   let entries: [FlagPresetEntry]
+  // Clear only the specified conflicting values. Opposite manual settings stay intact.
+  var restoreIfMatched: [FlagPresetEntry] = []
+
+  var targets: [FlagPresetEntry] { entries + restoreIfMatched }
+
+  func plan(for overrides: [FlagID: OverrideState]) -> PresetPlan {
+    PresetPlan(
+      force: entries.filter { !$0.matches(overrides) },
+      restore: restoreIfMatched.filter { $0.matches(overrides) })
+  }
+
+  static let swiftUI = FlagPresetEntry(domain: "SwiftUI", name: "Solarium", enabled: false)
+  static let companions = [
+    FlagPresetEntry(domain: "AppleMediaServices", name: "Solarium", enabled: false),
+    FlagPresetEntry(domain: "CoreCDP", name: "SolariumV2", enabled: false),
+    FlagPresetEntry(domain: "Mail", name: "SolariumSearch", enabled: false),
+  ]
+  static let core = [swiftUI] + companions
+  static let icons = [
+    FlagPresetEntry(domain: "IconServices", name: "EnhancedGlass", enabled: false),
+    FlagPresetEntry(domain: "IconServices", name: "SolariumCornerRadius", enabled: false),
+  ]
+  static let hud = FlagPresetEntry(domain: "SpringBoard", name: "SolariumElasticHUD", enabled: false)
+  static let extras = [hud] + icons + [
+    FlagPresetEntry(domain: "DocumentCamera", name: "CaptureLiquidGlass", enabled: false),
+    FlagPresetEntry(domain: "Photos", name: "SolariumGridMagicPocket", enabled: false),
+    FlagPresetEntry(domain: "Sharing", name: "ShareSheetSolarium", enabled: false),
+  ]
+  static let cornerPocket = FlagPresetEntry(domain: "SpringBoard", name: "CornerPocket", enabled: true)
+
+  static let balanced = FlagPreset(
+    id: "ios18-balanced",
+    title: "iOS 18 — Balanced",
+    summary: "Try the classic notification styling without forcing SwiftUI or icon rendering off. Some modern elements may remain. Keyboard appearance is system controlled.",
+    category: .appearance,
+    risk: .test,
+    entries: companions,
+    restoreIfMatched: [swiftUI] + icons)
 
   static let catalog: [FlagPreset] = [
+    balanced,
     FlagPreset(
       id: "swiftui-solarium-only",
       title: "SwiftUI Solarium Only",
-      summary:
-        "Force-off only SwiftUI/Solarium, the iOS 26 master Liquid Glass switch, to see how much of the old look comes from SwiftUI alone.",
+      summary: "Change the SwiftUI appearance switch alone. Other overrides stay active.",
       category: .solarium,
       risk: .test,
-      entries: [
-        FlagPresetEntry(domain: "SwiftUI", name: "Solarium", enabled: false)
-      ]),
+      entries: [swiftUI]),
     FlagPreset(
       id: "solarium-companions",
       title: "Solarium Companion Trio",
-      summary:
-        "Force-off AppleMediaServices/Solarium, CoreCDP/SolariumV2, and Mail/SolariumSearch — the trio that visibly changed notification chrome.",
+      summary: "Test three overrides that can change notification backgrounds and controls.",
       category: .solarium,
       risk: .test,
-      entries: [
-        FlagPresetEntry(domain: "AppleMediaServices", name: "Solarium", enabled: false),
-        FlagPresetEntry(domain: "CoreCDP", name: "SolariumV2", enabled: false),
-        FlagPresetEntry(domain: "Mail", name: "SolariumSearch", enabled: false),
-      ]),
+      entries: companions),
     FlagPreset(
       id: "solarium-core",
-      title: "Solarium Off — Verified Combo",
-      summary:
-        "The four Solarium overrides already proven to boot into the iOS 18-style UI on iOS 27.2.1. Forces SwiftUI, AppleMediaServices, CoreCDP, and Mail Solarium flags off.",
+      title: "iOS 18 Style — Core",
+      summary: "Four Solarium overrides. Leaves icon settings untouched. Applying Core does not clear Full Off extras.",
       category: .solarium,
-      risk: .verified,
-      entries: [
-        FlagPresetEntry(domain: "SwiftUI", name: "Solarium", enabled: false),
-        FlagPresetEntry(domain: "AppleMediaServices", name: "Solarium", enabled: false),
-        FlagPresetEntry(domain: "CoreCDP", name: "SolariumV2", enabled: false),
-        FlagPresetEntry(domain: "Mail", name: "SolariumSearch", enabled: false),
-      ]),
+      risk: .test,
+      entries: core),
     FlagPreset(
       id: "solarium-full",
       title: "Liquid Glass — Full Off",
-      summary:
-        "All known Solarium/Liquid Glass switches from the community iOS 18 UI set. Includes the verified combo plus SpringBoard, IconServices, DocumentCamera, Photos, and Sharing.",
+      summary: "Adds six overrides to Core, including icon rendering and SpringBoard. Watch for blank icons, missing tiles and transparent backgrounds.",
       category: .solarium,
       risk: .caution,
-      entries: [
-        FlagPresetEntry(domain: "SwiftUI", name: "Solarium", enabled: false),
-        FlagPresetEntry(domain: "AppleMediaServices", name: "Solarium", enabled: false),
-        FlagPresetEntry(domain: "CoreCDP", name: "SolariumV2", enabled: false),
-        FlagPresetEntry(domain: "Mail", name: "SolariumSearch", enabled: false),
-        FlagPresetEntry(domain: "SpringBoard", name: "SolariumElasticHUD", enabled: false),
-        FlagPresetEntry(domain: "IconServices", name: "EnhancedGlass", enabled: false),
-        FlagPresetEntry(domain: "IconServices", name: "SolariumCornerRadius", enabled: false),
-        FlagPresetEntry(domain: "DocumentCamera", name: "CaptureLiquidGlass", enabled: false),
-        FlagPresetEntry(domain: "Photos", name: "SolariumGridMagicPocket", enabled: false),
-        FlagPresetEntry(domain: "Sharing", name: "ShareSheetSolarium", enabled: false),
-      ]),
+      entries: core + extras),
     FlagPreset(
       id: "ios27-fun-extras",
       title: "iOS 27 Fun Extras",
@@ -149,9 +173,7 @@ struct FlagPreset: Identifiable {
         "Force-on SpringBoard/CornerPocket to test the Notification Center morph out of the status-bar clock. It may require the new Siri Spotlight UI and can destabilize SpringBoard.",
       category: .ui,
       risk: .caution,
-      entries: [
-        FlagPresetEntry(domain: "SpringBoard", name: "CornerPocket", enabled: true)
-      ]),
+      entries: [cornerPocket]),
     FlagPreset(
       id: "legacy-extras",
       title: "iOS 18 Legacy Extras",
@@ -175,6 +197,44 @@ struct FlagPreset: Identifiable {
         FlagPresetEntry(domain: "SpringBoard", name: "LoL", enabled: true),
         FlagPresetEntry(domain: "SpringBoard", name: "PictureInPicture", enabled: true),
       ]),
+  ]
+}
+
+// These groups only remove existing overrides. A match does not prove which
+// preset created it or which flag caused a rendering problem.
+struct AppearanceReset: Identifiable {
+  let title: String
+  let summary: String
+  let entries: [FlagPresetEntry]
+  var id: String { title }
+
+  func matching(_ overrides: [FlagID: OverrideState]) -> AppearanceReset? {
+    let active = entries.filter { $0.matches(overrides) }
+    guard !active.isEmpty else { return nil }
+    return AppearanceReset(title: title, summary: summary, entries: active)
+  }
+
+  func selected(excluding excluded: Set<FlagID>) -> [FlagPresetEntry] {
+    entries.filter { !excluded.contains($0.id) }
+  }
+
+  static let options = [
+    AppearanceReset(
+      title: "White icons",
+      summary: "Restore matching IconServices settings. Leave Core unchanged.",
+      entries: FlagPreset.icons),
+    AppearanceReset(
+      title: "Notification Center",
+      summary: "Restore the notification companion settings and CornerPocket animation. Leave SwiftUI unchanged.",
+      entries: FlagPreset.companions + [FlagPreset.cornerPocket]),
+    AppearanceReset(
+      title: "Full Off extras",
+      summary: "Remove additional settings from Full Off, including icons and the SpringBoard HUD. Leave Core unchanged.",
+      entries: FlagPreset.extras),
+    AppearanceReset(
+      title: "Transparent keyboard or missing backgrounds",
+      summary: "Review Solarium settings. Restoring them may remove the iOS 18 look. There is no keyboard-specific switch here.",
+      entries: FlagPreset.core + FlagPreset.extras),
   ]
 }
 

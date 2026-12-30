@@ -245,7 +245,7 @@ enum FlagStorage {
     }
   }
 
-  static func updateMany(_ changes: [FlagStorageChange]) throws -> FlagStorageBatchResult {
+  static func updateMany(_ changes: [FlagStorageChange], expected: [String: Data]) throws -> FlagStorageBatchResult {
     guard DeviceGate.isSupported else {
       throw FlagError("Device or flag is not admitted")
     }
@@ -287,6 +287,9 @@ enum FlagStorage {
         for (domain, entries) in grouped.sorted(by: { $0.key < $1.key }) {
           let target = "\(domainDirectory)/\(domain).plist"
           let current = try readFile(target)
+          guard current == expected[domain] else {
+            throw FlagError("\(domain) changed since the last refresh. Review the current overrides.")
+          }
           var dictionary = try current.map(FlagCatalog.parseDomain) ?? [:]
           var domainChanges = 0
           for (name, enabled) in entries.sorted(by: { $0.key < $1.key }) {

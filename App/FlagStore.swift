@@ -9,10 +9,12 @@ final class FlagStore: ObservableObject {
   @Published private(set) var isBusy = false
   @Published private(set) var needsOwnershipRepair = false
 
-  private struct Snapshot { let data: Data? }
-  private var snapshots: [String: Snapshot] = [:]
+  private var snapshots: [String: Data] = [:]
+  private(set) var overrides: [FlagID: OverrideState] = [:]
+  private(set) var overridesLoaded = false
 
   func refresh() {
+    guard !isBusy else { return }
     do {
       let (definitions, liveCount) = FlagCatalog.load()
       liveDomainCount = liveCount
@@ -22,7 +24,6 @@ final class FlagStore: ObservableObject {
       for (domain, data) in overrideFiles {
         parsedOverrides[domain] = try FlagCatalog.parseDomain(data)
       }
-      snapshots = overrideFiles.mapValues { Snapshot(data: $0) }
       let allDomains = Set(definitions.keys).union(parsedOverrides.keys)
       var result: [FlagRecord] = []
       for domain in allDomains.sorted() {
@@ -44,6 +45,9 @@ final class FlagStore: ObservableObject {
             isDefinedBySystem: source[name] != nil))
         }
       }
+      snapshots = overrideFiles
+      overrides = Dictionary(uniqueKeysWithValues: result.map { ($0.key, $0.override) })
+      overridesLoaded = canReadOverrides
       records = result
       needsOwnershipRepair = FlagStorage.hasOwnershipReceipts
       if !DeviceGate.isSupported {
@@ -56,8 +60,10 @@ final class FlagStore: ObservableObject {
         message = "\(result.count) flags across \(allDomains.count) domains. Restart affected apps or the device after changing a flag."
       }
     } catch {
-      records = []
       snapshots = [:]
+      overrides = [:]
+      overridesLoaded = false
+      records = []
       message = "Refresh failed: \(error.localizedDescription)"
     }
   }
@@ -72,13 +78,13 @@ final class FlagStore: ObservableObject {
       message = "Flag is not in the current catalog"
       return
     }
-    let expected = snapshots[id.domain]?.data
+    let expected = snapshots[id.domain]
     let domain = id.domain
     let name = id.name
     isBusy = true
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let result = Result { try FlagStorage.update(id, expected: expected, enabled: enabled) }
-      DispatchQueue.main.async {
+      DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         self.isBusy = false
         self.refresh()
@@ -116,13 +122,13 @@ final class FlagStore: ObservableObject {
       message = "\(domain)/\(name) is already in the list."
       return false
     }
-    let expected = snapshots[domain]?.data
+    let expected = snapshots[domain]
     isBusy = true
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let result = Result {
         try FlagStorage.update(id, expected: expected, enabled: enabled)
       }
-      DispatchQueue.main.async {
+      DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         self.isBusy = false
         self.refresh()
@@ -137,50 +143,60 @@ final class FlagStore: ObservableObject {
     return true
   }
 
-  func applyPreset(_ preset: FlagPreset) {
-    writePreset(
-      preset,
-      changes: preset.entries.map {
-        FlagStorageChange(id: $0.id, enabled: $0.enabled)
-      })
+  func applyPreset(_ preset: FlagPreset, reviewed: PresetPlan) {
+    guard !isBusy else { return }
+    guard overridesLoaded, reviewed == preset.plan(for: overrides) else {
+      message = "Overrides changed. Refresh and review the preset again."
+      return
+    }
+    guard !reviewed.isEmpty else { return }
+    let changes = reviewed.force.map { FlagStorageChange(id: $0.id, enabled: $0.enabled) }
+      + reviewed.restore.map { FlagStorageChange(id: $0.id, enabled: nil) }
+    writePreset(title: preset.title, changes: changes)
   }
 
-  func revertPreset(_ preset: FlagPreset) {
+  func restoreDefaults(title: String, entries: [FlagPresetEntry]) {
+    guard !entries.isEmpty, entries.allSatisfy({ $0.matches(overrides) }) else {
+      message = "Overrides changed. Refresh and review the list again."
+      return
+    }
     writePreset(
-      preset,
-      changes: preset.entries.map {
+      title: title,
+      changes: entries.map {
         FlagStorageChange(id: $0.id, enabled: nil)
       })
   }
 
-  private func writePreset(_ preset: FlagPreset, changes: [FlagStorageChange]) {
+  private func writePreset(title: String, changes: [FlagStorageChange]) {
     guard !isBusy else { return }
-    guard AccessController.shared.isReady else {
-      message = "Prepare access before applying a preset."
+    guard AccessController.shared.isReady, overridesLoaded else {
+      message = "Read the current overrides before changing a preset."
       return
     }
     guard !FlagStorage.hasOwnershipReceipts else {
       message = "Repair directory ownership before applying a preset."
       return
     }
+    let expected = snapshots
     isBusy = true
-    message = "Writing \(preset.title)…"
+    message = "Updating \(title)…"
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-      let result = Result { try FlagStorage.updateMany(changes) }
-      DispatchQueue.main.async {
+      let result = Result { try FlagStorage.updateMany(changes, expected: expected) }
+      DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         self.isBusy = false
         self.refresh()
+        guard self.overridesLoaded else { return }
         switch result {
         case .success(let summary):
           if summary.changedFlags == 0 {
-            self.message = "\(preset.title): all flags already matched."
+            self.message = "\(title): all flags already matched."
           } else {
             self.message =
-              "\(preset.title): \(summary.changedFlags) flag(s) in \(summary.changedDomains) domain(s) updated. Restart affected apps or reboot."
+              "\(title): \(summary.changedFlags) flag(s) in \(summary.changedDomains) domain(s) updated. Restart affected apps or reboot."
           }
         case .failure(let error):
-          self.message = "Preset failed: \(error.localizedDescription)"
+          self.message = "Preset failed: \(error.localizedDescription) Review the current values before retrying."
         }
       }
     }
@@ -195,7 +211,7 @@ final class FlagStore: ObservableObject {
     isBusy = true
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let result = Result { try FlagStorage.repairOwnership() }
-      DispatchQueue.main.async {
+      DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         self.isBusy = false
         self.refresh()
