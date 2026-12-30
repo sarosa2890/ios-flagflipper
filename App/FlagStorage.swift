@@ -11,6 +11,11 @@ struct FlagStorageBatchResult {
   let changedDomains: Int
 }
 
+struct OverrideReadResult {
+  let files: [String: Data]
+  let skippedDomains: [String]
+}
+
 enum FlagStorage {
   static let preferences = "/private/var/preferences"
   static let featureDirectory = "\(preferences)/FeatureFlags"
@@ -65,19 +70,28 @@ enum FlagStorage {
     return try Data(contentsOf: URL(fileURLWithPath: path))
   }
 
-  static func readOverrides() throws -> [String: Data] {
-    guard try info(domainDirectory, directory: true) != nil else { return [:] }
-    let names = try fm.contentsOfDirectory(atPath: domainDirectory)
-    var result: [String: Data] = [:]
+  static func readOverrides() throws -> OverrideReadResult {
+    guard try info(domainDirectory, directory: true) != nil else {
+      return OverrideReadResult(files: [:], skippedDomains: [])
+    }
+    let names = try fm.contentsOfDirectory(atPath: domainDirectory).sorted()
+    var files: [String: Data] = [:]
+    var skipped: [String] = []
     for file in names where file.hasSuffix(".plist") {
       let domain = String(file.dropLast(6))
       guard FlagCatalog.validComponent(domain) else { continue }
-      if let data = try readFile("\(domainDirectory)/\(file)") {
-        _ = try FlagCatalog.parseDomain(data)
-        result[domain] = data
+      do {
+        if let data = try readFile("\(domainDirectory)/\(file)") {
+          _ = try FlagCatalog.parseDomain(data)
+          files[domain] = data
+        }
+      } catch {
+        // A single unreadable plist must not hide every override. The domain
+        // stays out of the snapshot, so writes refuse to overwrite it.
+        skipped.append(domain)
       }
     }
-    return result
+    return OverrideReadResult(files: files, skippedDomains: skipped)
   }
 
   private static func withDirectoryOwner<T>(_ path: String, work: () throws -> T) throws -> T {
@@ -276,6 +290,11 @@ enum FlagStorage {
       let target: String
       let temporary: String
       let data: Data
+      let original: Data?
+    }
+    struct CommittedWrite {
+      let write: StagedWrite
+      let backup: String?
     }
     var stagedWrites: [StagedWrite] = []
     var changedFlags = 0
@@ -343,28 +362,66 @@ enum FlagStorage {
             temporary.withCString { _ = unlink($0) }
             throw FlagError("Could not preserve override file ownership\(ownerDetail())")
           }
-          stagedWrites.append(StagedWrite(target: target, temporary: temporary, data: staged))
+          stagedWrites.append(
+            StagedWrite(
+              target: target, temporary: temporary, data: staged, original: current))
           changedFlags += domainChanges
           changedDomains += 1
         }
 
-        for write in stagedWrites {
-          guard write.temporary.withCString({ source in
-            write.target.withCString { rename(source, $0) }
-          }) == 0 else {
-            throw FlagError("Could not replace override file: errno \(errno)")
+        var committed: [CommittedWrite] = []
+        do {
+          for write in stagedWrites {
+            var backup: String?
+            if write.original != nil {
+              let backupPath = "\(write.target).bak.\(UUID().uuidString)"
+              guard write.target.withCString({ source in
+                backupPath.withCString { rename(source, $0) }
+              }) == 0 else {
+                throw FlagError("Could not back up override file: errno \(errno)")
+              }
+              backup = backupPath
+            }
+            guard write.temporary.withCString({ source in
+              write.target.withCString { rename(source, $0) }
+            }) == 0 else {
+              let code = errno
+              if let backup {
+                _ = backup.withCString { source in
+                  write.target.withCString { rename(source, $0) }
+                }
+              }
+              throw FlagError("Could not replace override file: errno \(code)")
+            }
+            committed.append(CommittedWrite(write: write, backup: backup))
+          }
+          stagedWrites.removeAll()
+          let directoryFD = domainDirectory.withCString { open($0, O_RDONLY) }
+          if directoryFD >= 0 { _ = fsync(directoryFD); _ = close(directoryFD) }
+          for entry in committed {
+            guard try readFile(entry.write.target) == entry.write.data else {
+              let name = (entry.write.target as NSString).lastPathComponent
+              throw FlagError("Override readback differs for \(name)")
+            }
+          }
+        } catch {
+          for entry in committed.reversed() {
+            entry.write.target.withCString { _ = unlink($0) }
+            if let backup = entry.backup {
+              _ = backup.withCString { source in
+                entry.write.target.withCString { rename(source, $0) }
+              }
+            }
+          }
+          throw error
+        }
+        for entry in committed {
+          if let backup = entry.backup {
+            backup.withCString { _ = unlink($0) }
           }
         }
-        let committed = stagedWrites
-        stagedWrites.removeAll()
         let directoryFD = domainDirectory.withCString { open($0, O_RDONLY) }
         if directoryFD >= 0 { _ = fsync(directoryFD); _ = close(directoryFD) }
-        for write in committed {
-          guard try readFile(write.target) == write.data else {
-            let name = (write.target as NSString).lastPathComponent
-            throw FlagError("Override readback differs for \(name)")
-          }
-        }
       }
     } catch {
       for write in stagedWrites {

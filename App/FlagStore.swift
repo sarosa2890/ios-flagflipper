@@ -13,59 +13,145 @@ final class FlagStore: ObservableObject {
   private(set) var overrides: [FlagID: OverrideState] = [:]
   private(set) var overridesLoaded = false
 
+  private var refreshInFlight = false
+  private var refreshQueued = false
+  private var pendingMessage: String?
+
+  private struct RefreshOutcome {
+    let records: [FlagRecord]
+    let liveDomainCount: Int
+    let domainCount: Int
+    let snapshots: [String: Data]
+    let overrides: [FlagID: OverrideState]
+    let overridesLoaded: Bool
+    let skippedDomains: [String]
+    let canReadOverrides: Bool
+    let needsOwnershipRepair: Bool
+  }
+
+  private struct RefreshContext {
+    let canReadOverrides: Bool
+    let isSupported: Bool
+    let unsupportedReason: String?
+  }
+
   func refresh() {
     guard !isBusy else { return }
-    do {
-      let (definitions, liveCount) = FlagCatalog.load()
-      liveDomainCount = liveCount
-      let canReadOverrides = AccessController.shared.isReady && DeviceGate.isSupported
-      let overrideFiles = canReadOverrides ? try FlagStorage.readOverrides() : [:]
-      var parsedOverrides: [String: [String: [String: Any]]] = [:]
-      for (domain, data) in overrideFiles {
-        parsedOverrides[domain] = try FlagCatalog.parseDomain(data)
+    guard !refreshInFlight else {
+      refreshQueued = true
+      return
+    }
+    refreshInFlight = true
+
+    let canReadOverrides = AccessController.shared.isReady && DeviceGate.isSupported
+    let context = RefreshContext(
+      canReadOverrides: canReadOverrides,
+      isSupported: DeviceGate.isSupported,
+      unsupportedReason: DeviceGate.unsupportedReason)
+
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      let result = Result<RefreshOutcome, Error> {
+        try Self.loadOutcome(canReadOverrides: canReadOverrides)
       }
-      let allDomains = Set(definitions.keys).union(parsedOverrides.keys)
-      var result: [FlagRecord] = []
-      for domain in allDomains.sorted() {
-        let source = definitions[domain] ?? [:]
-        let overrides = parsedOverrides[domain] ?? [:]
-        for name in Set(source.keys).union(overrides.keys).sorted() {
-          let sourceFields = source[name] ?? [:]
-          let overrideFields = overrides[name] ?? [:]
-          let state: OverrideState
-          if !canReadOverrides { state = .unread }
-          else if let value = FlagCatalog.bool(overrideFields["Enabled"]) {
-            state = value ? .on : .off
-          } else { state = .inherited }
-          result.append(FlagRecord(
-            key: FlagID(domain: domain, name: name),
-            defaultEnabled: FlagCatalog.bool(sourceFields["Enabled"]),
-            developmentPhase: sourceFields["DevelopmentPhase"] as? String,
-            override: state,
-            isDefinedBySystem: source[name] != nil))
-        }
+      DispatchQueue.main.async { [weak self] in
+        self?.finishRefresh(result, context: context)
       }
-      snapshots = overrideFiles
-      overrides = Dictionary(uniqueKeysWithValues: result.map { ($0.key, $0.override) })
-      overridesLoaded = canReadOverrides
-      records = result
-      needsOwnershipRepair = FlagStorage.hasOwnershipReceipts
-      if !DeviceGate.isSupported {
-        message = DeviceGate.unsupportedReason ?? "This device is not supported."
-      } else if needsOwnershipRepair {
+    }
+  }
+
+  private nonisolated static func loadOutcome(
+    canReadOverrides: Bool
+  ) throws -> RefreshOutcome {
+    let (definitions, liveCount) = FlagCatalog.load()
+    let readResult = canReadOverrides
+      ? try FlagStorage.readOverrides()
+      : OverrideReadResult(files: [:], skippedDomains: [])
+    var parsedOverrides: [String: [String: [String: Any]]] = [:]
+    for (domain, data) in readResult.files {
+      parsedOverrides[domain] = try FlagCatalog.parseDomain(data)
+    }
+    let allDomains = Set(definitions.keys).union(parsedOverrides.keys)
+    var result: [FlagRecord] = []
+    for domain in allDomains.sorted() {
+      let source = definitions[domain] ?? [:]
+      let overrides = parsedOverrides[domain] ?? [:]
+      for name in Set(source.keys).union(overrides.keys).sorted() {
+        let sourceFields = source[name] ?? [:]
+        let overrideFields = overrides[name] ?? [:]
+        let state: OverrideState
+        if !canReadOverrides { state = .unread }
+        else if let value = FlagCatalog.bool(overrideFields["Enabled"]) {
+          state = value ? .on : .off
+        } else { state = .inherited }
+        result.append(FlagRecord(
+          key: FlagID(domain: domain, name: name),
+          defaultEnabled: FlagCatalog.bool(sourceFields["Enabled"]),
+          developmentPhase: sourceFields["DevelopmentPhase"] as? String,
+          override: state,
+          isDefinedBySystem: source[name] != nil))
+      }
+    }
+    let overrides = Dictionary(
+      uniqueKeysWithValues: result.map { ($0.key, $0.override) })
+    return RefreshOutcome(
+      records: result,
+      liveDomainCount: liveCount,
+      domainCount: allDomains.count,
+      snapshots: readResult.files,
+      overrides: overrides,
+      overridesLoaded: canReadOverrides,
+      skippedDomains: readResult.skippedDomains,
+      canReadOverrides: canReadOverrides,
+      needsOwnershipRepair: FlagStorage.hasOwnershipReceipts)
+  }
+
+  private func finishRefresh(
+    _ result: Result<RefreshOutcome, Error>, context: RefreshContext
+  ) {
+    refreshInFlight = false
+    if refreshQueued {
+      refreshQueued = false
+      refresh()
+      return
+    }
+    let pending = pendingMessage
+    pendingMessage = nil
+    switch result {
+    case .success(let outcome):
+      snapshots = outcome.snapshots
+      overrides = outcome.overrides
+      overridesLoaded = outcome.overridesLoaded
+      records = outcome.records
+      liveDomainCount = outcome.liveDomainCount
+      needsOwnershipRepair = outcome.needsOwnershipRepair
+      if let pending {
+        message = pending
+      } else if !context.isSupported {
+        message = context.unsupportedReason ?? "This device is not supported."
+      } else if outcome.needsOwnershipRepair {
         message = "A directory ownership receipt needs repair before any flag can change."
-      } else if !canReadOverrides {
+      } else if !context.canReadOverrides {
         message = "Catalog loaded. Prepare access to read and change overrides."
+      } else if !outcome.skippedDomains.isEmpty {
+        message = "\(outcome.records.count) flags across \(outcome.domainCount) domains. Skipped unreadable override file(s): \(outcome.skippedDomains.joined(separator: ", "))."
       } else {
-        message = "\(result.count) flags across \(allDomains.count) domains. Restart affected apps or the device after changing a flag."
+        message = "\(outcome.records.count) flags across \(outcome.domainCount) domains. Restart affected apps or the device after changing a flag."
       }
-    } catch {
+    case .failure(let error):
       snapshots = [:]
       overrides = [:]
       overridesLoaded = false
       records = []
-      message = "Refresh failed: \(error.localizedDescription)"
+      liveDomainCount = 0
+      needsOwnershipRepair = FlagStorage.hasOwnershipReceipts
+      let failure = "Refresh failed: \(error.localizedDescription)"
+      message = pending.map { "\($0) \(failure)" } ?? failure
     }
+  }
+
+  private func refreshAfterMutation(_ text: String) {
+    pendingMessage = text
+    refresh()
   }
 
   func set(_ id: FlagID, enabled: Bool?) {
@@ -87,12 +173,12 @@ final class FlagStore: ObservableObject {
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         self.isBusy = false
-        self.refresh()
         switch result {
         case .success:
-          self.message = "\(domain)/\(name): \(enabled.map { $0 ? "forced on" : "forced off" } ?? "using default")."
+          self.refreshAfterMutation(
+            "\(domain)/\(name): \(enabled.map { $0 ? "forced on" : "forced off" } ?? "using default").")
         case .failure(let error):
-          self.message = "Change failed: \(error.localizedDescription)"
+          self.refreshAfterMutation("Change failed: \(error.localizedDescription)")
         }
       }
     }
@@ -131,12 +217,12 @@ final class FlagStore: ObservableObject {
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         self.isBusy = false
-        self.refresh()
         switch result {
         case .success:
-          self.message = "Custom flag \(domain)/\(name): \(enabled ? "forced on" : "forced off")."
+          self.refreshAfterMutation(
+            "Custom flag \(domain)/\(name): \(enabled ? "forced on" : "forced off").")
         case .failure(let error):
-          self.message = "Add failed: \(error.localizedDescription)"
+          self.refreshAfterMutation("Add failed: \(error.localizedDescription)")
         }
       }
     }
@@ -185,18 +271,17 @@ final class FlagStore: ObservableObject {
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         self.isBusy = false
-        self.refresh()
-        guard self.overridesLoaded else { return }
         switch result {
         case .success(let summary):
           if summary.changedFlags == 0 {
-            self.message = "\(title): all flags already matched."
+            self.refreshAfterMutation("\(title): all flags already matched.")
           } else {
-            self.message =
-              "\(title): \(summary.changedFlags) flag(s) in \(summary.changedDomains) domain(s) updated. Restart affected apps or reboot."
+            self.refreshAfterMutation(
+              "\(title): \(summary.changedFlags) flag(s) in \(summary.changedDomains) domain(s) updated. Restart affected apps or reboot.")
           }
         case .failure(let error):
-          self.message = "Preset failed: \(error.localizedDescription) Review the current values before retrying."
+          self.refreshAfterMutation(
+            "Preset failed: \(error.localizedDescription) Review the current values before retrying.")
         }
       }
     }
@@ -214,12 +299,11 @@ final class FlagStore: ObservableObject {
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         self.isBusy = false
-        self.refresh()
         switch result {
         case .success:
-          self.message = "Directory ownership restored."
+          self.refreshAfterMutation("Directory ownership restored.")
         case .failure(let error):
-          self.message = "Ownership repair failed: \(error.localizedDescription)"
+          self.refreshAfterMutation("Ownership repair failed: \(error.localizedDescription)")
         }
       }
     }

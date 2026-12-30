@@ -112,6 +112,7 @@ private struct FlagsView: View {
           }
         }
       }
+      .scrollDismissesKeyboard(.immediately)
     }
     .navigationTitle("FlagFlipper")
     .toolbar {
@@ -304,6 +305,7 @@ private struct PresetsView: View {
           }
         }
       }
+      .scrollDismissesKeyboard(.immediately)
     }
     .navigationTitle("Presets")
     .onChange(of: search) { _, _ in
@@ -569,6 +571,10 @@ private struct AddCustomFlagView: View {
           }
         }
       }
+      .scrollDismissesKeyboard(.immediately)
+      .interactiveDismissDisabled(store.isBusy)
+      .onChange(of: domain) { _, _ in errorText = nil }
+      .onChange(of: name) { _, _ in errorText = nil }
       .navigationTitle("Add Custom Flag")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {

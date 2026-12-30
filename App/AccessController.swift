@@ -11,6 +11,8 @@ final class AccessController: ObservableObject {
   @Published private(set) var progress = 0.0
   @Published private(set) var message = "Access has not been prepared."
 
+  private var attempt = 0
+
   private init() {}
 
   private static var isDebugged: Bool {
@@ -31,8 +33,10 @@ final class AccessController: ObservableObject {
       message = "Close the debugger before preparing access."
       return
     }
+    attempt &+= 1
     isWorking = true
     progress = 0
+    isReady = false
 
     if DeviceGate.usesTerminus {
       prepareTerminus()
@@ -44,11 +48,12 @@ final class AccessController: ObservableObject {
   private func prepareTerminus() {
     message = "Preparing Terminus for this exact iOS 27 target…"
     progress = 0.05
+    let currentAttempt = attempt
     DispatchQueue.global(qos: .userInitiated).async {
       let status = FFTerminusPrepare { line in
         DispatchQueue.main.async {
           let access = AccessController.shared
-          guard access.isWorking else { return }
+          guard access.isWorking, access.attempt == currentAttempt else { return }
           if line.contains("KASLR KERNELCACHE downloading") {
             access.message = "Downloading the exact-build kernelcache…"
             access.progress = max(access.progress, 0.1)
@@ -68,6 +73,7 @@ final class AccessController: ObservableObject {
       if status == 0 {
         DispatchQueue.main.async {
           let access = AccessController.shared
+          guard access.attempt == currentAttempt else { return }
           access.progress = 1
           access.isReady = true
           access.message = "Access ready. Select a flag to force on, force off, or use its default."
@@ -77,6 +83,7 @@ final class AccessController: ObservableObject {
         let detail = FFTerminusLastError()
         DispatchQueue.main.async {
           let access = AccessController.shared
+          guard access.attempt == currentAttempt else { return }
           access.message = "Terminus failed: \(detail)"
           access.isWorking = false
         }
@@ -86,17 +93,24 @@ final class AccessController: ObservableObject {
 
   private func prepareDarkSword() {
     message = "Preparing file access…"
+    let currentAttempt = attempt
     init_offsets()
     offsets_init()
     ds_set_progress_callback { value in
-      DispatchQueue.main.async { AccessController.shared.progress = value }
+      DispatchQueue.main.async {
+        let access = AccessController.shared
+        guard access.isWorking else { return }
+        access.progress = value
+      }
     }
     DispatchQueue.global(qos: .userInitiated).async {
       let kernelReady = ds_run() == 0 && ds_is_ready()
       guard kernelReady else {
         DispatchQueue.main.async {
-          AccessController.shared.message = "Access failed; no flags changed."
-          AccessController.shared.isWorking = false
+          let access = AccessController.shared
+          guard access.attempt == currentAttempt else { return }
+          access.message = "Access failed; no flags changed."
+          access.isWorking = false
         }
         return
       }
@@ -105,18 +119,22 @@ final class AccessController: ObservableObject {
         || (KernelcacheLoader.fetch() && dlkcache())
       guard offsetsReady else {
         DispatchQueue.main.async {
-          AccessController.shared.message = "Could not load offsets; no flags changed."
-          AccessController.shared.isWorking = false
+          let access = AccessController.shared
+          guard access.attempt == currentAttempt else { return }
+          access.message = "Could not load offsets; no flags changed."
+          access.isWorking = false
         }
         return
       }
       let sandboxReady = sbx_escape(ds_get_our_proc()) == 0
       DispatchQueue.main.async {
-        AccessController.shared.isReady = sandboxReady
-        AccessController.shared.message = sandboxReady
+        let access = AccessController.shared
+        guard access.attempt == currentAttempt else { return }
+        access.isReady = sandboxReady
+        access.message = sandboxReady
           ? "Access ready. Select a flag to force on, force off, or use its default."
           : "File access failed; no flags changed."
-        AccessController.shared.isWorking = false
+        access.isWorking = false
       }
     }
   }

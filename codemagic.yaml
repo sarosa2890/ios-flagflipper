@@ -9,6 +9,11 @@ workflows:
         XCODE_PROJECT: FlagFlipper.xcodeproj
         XCODE_TARGET: FlagFlipper
     scripts:
+      - name: Run catalog tests
+        script: |
+          set -e
+          swiftc App/FlagCatalog.swift Tests/AppearanceResetTests.swift -o "$CM_BUILD_DIR/appearance-reset-tests"
+          "$CM_BUILD_DIR/appearance-reset-tests"
       - name: Build unsigned app (arm64e)
         script: |
           set -o pipefail
