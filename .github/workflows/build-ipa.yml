@@ -42,7 +42,8 @@ jobs:
             -target FlagFlipper \
             -configuration Release \
             -sdk iphoneos \
-            -derivedDataPath build \
+            SYMROOT="$PWD/build" \
+            OBJROOT="$PWD/build/obj" \
             ARCHS=arm64e \
             ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
@@ -55,9 +56,9 @@ jobs:
       - name: Package IPA
         run: |
           set -e
-          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -type d -name '*.app' | head -n1)
+          APP=$(find build -maxdepth 3 -type d -name '*.app' | head -n1)
           if [ -z "$APP" ]; then
-            echo "No .app found"; find build/Build/Products -maxdepth 3 -print; exit 1
+            echo "No .app found"; find build -maxdepth 4 -print; exit 1
           fi
           echo "APP=$APP"
           rm -rf Payload && mkdir -p Payload
